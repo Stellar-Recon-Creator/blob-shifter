@@ -6,7 +6,7 @@ here = os.path.dirname(os.path.abspath(__file__))
 body = open(os.path.join(here, "index.html"), encoding="utf-8").read()
 head = (
     '<!doctype html><html lang="en"><head><meta charset="utf-8">'
-    '<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">'
+    '<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">'
     "<style>body{margin:0;font-size:14px}img{max-width:100%}[hidden]{display:none!important}</style>"
     "</head><body>"
 )
