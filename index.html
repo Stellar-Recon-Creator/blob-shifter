@@ -89,8 +89,8 @@ button:focus-visible{outline:4px solid #18a8ff;outline-offset:3px}
       <li><b style="color:#c63df0">Player 4</b>F H move, T jump<br><span class="c">R cool</span> · <span class="h">Y heat</span></li>
     </ul>
     <ul class="how">
-      <li><b class="h">Hold heat</b> to warm up 5 °C every second. You melt at 0 °C and boil at 100 °C.</li>
-      <li><b class="c">Hold cool</b> to drop 5 °C every second. You condense at 100 °C and freeze at 0 °C.</li>
+      <li><b class="h">Hold heat</b> to warm up 15 °C every second. You melt at 0 °C and boil at 100 °C, and each change takes a moment.</li>
+      <li><b class="c">Hold cool</b> to drop 15 °C every second. You condense at 100 °C and freeze at 0 °C.</li>
       <li><b>Solids</b> smash cracked walls. <b>Liquids</b> flow through gaps and drip through grates. <b>Gases</b> float up and over pits.</li>
     </ul>
     <button class="go" id="start" type="button">Start race</button>
@@ -148,7 +148,8 @@ var FINISH_X=395, FINISH_GY=18, EPS=1e-4;
 var NP=64, HR=0.6, PR=0.13, RHO0=4, KP=0.04, KN=0.2, VISC=0.985;
 var VTH=7, RISE=6, RG=2.0;
 // temperature, based on water: solid below 0 C, liquid from 0 to 100 C, gas above 100 C
-var TEMP_RATE=5, T_MELT=0, T_BOIL=100, T_MIN=-20, T_MAX=120, T_START=-5;
+var LAT=1.0;   // seconds a change of state takes: the temperature stays put while it happens
+var TEMP_RATE=15, T_MELT=0, T_BOIL=100, T_MIN=-20, T_MAX=120, T_START=-5;
 
 var BASE=(function(){
   var g=new Uint8Array(W*H);
@@ -239,21 +240,30 @@ function findCenter(p){
 }
 
 // ---- changing state ----
+var seed=12345;
+function rnd(){seed=(seed*1664525+1013904223)>>>0;return seed/4294967296;}
+function vth(p){return 6+Math.max(0,p.temp-T_BOIL)*.15;}   // hotter gas particles fly faster
 function melt(p){
   var n=Math.sqrt(NP),d=BOX/n;
   for(var i=0;i<NP;i++){
     p.px[i]=p.x+d*(i%n+.5); p.py[i]=p.y+d*(Math.floor(i/n)+.5);
-    p.pvx[i]=p.vx; p.pvy[i]=p.vy; p.far[i]=0;
+    p.pvx[i]=p.vx; p.pvy[i]=p.vy; p.far[i]=0; p.ph[i]=0;
   }
-  p.state=LIQUID; p.grounded=0;
+  p.gasN=0; p.gvx=0; p.state=LIQUID; p.grounded=0;
 }
-function boil(p){
-  for(var i=0;i<NP;i++){var a=i*2.399963;p.pvx[i]=Math.cos(a)*VTH;p.pvy[i]=Math.sin(a)*VTH;}
-  p.gvx=0; p.state=GAS;
-}
-function condense(p){
-  for(var i=0;i<NP;i++){p.pvx[i]=p.pvx[i]*.25+p.gvx;p.pvy[i]=p.pvy[i]*.25;}
-  p.state=LIQUID; p.grounded=0;
+// particles change between liquid and gas one at a time: the top ones boil off first
+function setGasCount(p,n){
+  var i,b,a;
+  while(p.gasN<n){
+    b=-1; for(i=0;i<NP;i++)if(!p.ph[i]&&(b<0||p.py[i]<p.py[b]))b=i;
+    if(b<0)break;
+    a=rnd()*6.283; p.ph[b]=1; p.pvx[b]=Math.cos(a)*VTH; p.pvy[b]=Math.sin(a)*VTH; p.gasN++;
+  }
+  while(p.gasN>n){
+    b=-1; for(i=0;i<NP;i++)if(p.ph[i]&&(b<0||p.py[i]>p.py[b]))b=i;
+    if(b<0)break;
+    p.ph[b]=0; p.pvx[b]=p.pvx[b]*.25+p.gvx; p.pvy[b]*=.25; p.gasN--;
+  }
 }
 function freeze(p){
   var bottom=-1,mvx=0,i;
@@ -271,25 +281,51 @@ function freeze(p){
   }
   return false;
 }
+function say(p,ch,kind){p.events.push({t:'change',kind:kind,name:ch.name,sub:ch.sub});}
 function updateTemp(p,inp,dt){
-  var d=(inp.h?1:0)-(inp.c?1:0); if(!d)return;
-  var t=Math.max(T_MIN,Math.min(T_MAX,p.temp+d*TEMP_RATE*dt));
-  var want=t<T_MELT?SOLID:(t>T_BOIL?GAS:LIQUID);
-  if(want!==p.state){
-    var from=p.state,ok=true,ch;
-    if(want>from){ch=HEAT[from];if(from===SOLID)melt(p);else boil(p);}
-    else{ch=COOL[from];if(from===GAS)condense(p);else ok=freeze(p);}
-    if(ok)p.events.push({t:'change',kind:want>from?'heat':'cold',name:ch.name,sub:ch.sub,from:from,to:ch.to});
-    else{t=T_MELT;if(p.cd<=0){p.cd=1.5;p.events.push({t:'noroom'});}}
-    findCenter(p);
+  var d=(inp.h?1:0)-(inp.c?1:0), dT=TEMP_RATE*dt, lat=dt/LAT;
+  if(d)p.tdir=d;
+  else if((p.melt>0&&p.melt<1)||(p.boil>0&&p.boil<1))d=p.tdir;   // a change that has started carries on by itself
+  else return;
+  if(d>0){
+    if(p.melt<=0){
+      if(p.temp<T_MELT)p.temp=Math.min(T_MELT,p.temp+dT);
+      else{melt(p);p.melt=Math.min(1,lat);say(p,HEAT[SOLID],'heat');}
+    }
+    else if(p.melt<1)p.melt=Math.min(1,p.melt+lat);
+    else if(p.boil<=0&&p.temp<T_BOIL)p.temp=Math.min(T_BOIL,p.temp+dT);
+    else if(p.boil<1){
+      if(p.boil<=0)say(p,HEAT[LIQUID],'heat');
+      p.boil=Math.min(1,p.boil+lat); setGasCount(p,Math.round(p.boil*NP));
+    }
+    else p.temp=Math.min(T_MAX,p.temp+dT);
+  }else{
+    if(p.boil>=1&&p.temp>T_BOIL)p.temp=Math.max(T_BOIL,p.temp-dT);
+    else if(p.boil>0){
+      if(p.boil>=1)say(p,COOL[GAS],'cold');
+      p.boil=Math.max(0,p.boil-lat); setGasCount(p,Math.round(p.boil*NP));
+    }
+    else if(p.melt>=1&&p.temp>T_MELT)p.temp=Math.max(T_MELT,p.temp-dT);
+    else if(p.melt>0){
+      if(p.melt>=1)say(p,COOL[LIQUID],'cold');
+      p.melt=Math.max(0,p.melt-lat);
+      if(p.melt<=0&&!freeze(p)){
+        p.melt=.03; p.tdir=1;   // no room to become a cube here: melt back
+        if(p.cd<=0){p.cd=1.5;p.events.push({t:'noroom'});}
+      }
+    }
+    else p.temp=Math.max(T_MIN,p.temp-dT);
   }
-  p.temp=t;
+  p.state=p.melt<=0?SOLID:(p.boil>.5?GAS:LIQUID);
+  findCenter(p);
 }
 
 function respawn(p){
   p.state=SOLID; p.w=BOX; p.h=BOX;
   p.x=CPS[p.cp].x-BOX/2; p.y=CPS[p.cp].gy-BOX; p.vx=0; p.vy=0; p.stuck=0; p.hold=0; p.cd=0;
-  if(p.temp>=T_MELT){melt(p);if(p.temp>T_BOIL)boil(p);}   // you keep your temperature when you go back to a flag
+  if(p.melt>0){   // you keep your temperature and state when you go back to a flag
+    var gas=p.boil>.5; melt(p); p.melt=1; p.boil=gas?1:0; setGasCount(p,gas?NP:0); p.state=gas?GAS:LIQUID;
+  }
   findCenter(p);
   p.events.push({t:'respawn'});
 }
@@ -297,7 +333,7 @@ function makePlayer(i){
   var p={i:i,temp:T_START,state:SOLID,x:0,y:0,w:BOX,h:BOX,vx:0,vy:0,cx:0,cy:0,onGround:false,blocked:false,wasBlocked:false,cp:0,
     px:new Float64Array(NP),py:new Float64Array(NP),pvx:new Float64Array(NP),pvy:new Float64Array(NP),
     qx:new Float64Array(NP),qy:new Float64Array(NP),far:new Float64Array(NP),gvx:0,grounded:0,jcd:0,cd:0,
-    pH:false,pC:false,grid:new Uint8Array(BASE),finished:false,time:0,rank:0,maxX:0,stuck:0,hold:0,face:1,events:[]};
+    melt:0,boil:0,gasN:0,tdir:1,ph:new Uint8Array(NP),grid:new Uint8Array(BASE),finished:false,time:0,rank:0,maxX:0,stuck:0,hold:0,face:1,events:[]};
   respawn(p); p.events.length=0;
   p.x+=(i%4-1.5)*0.5; findCenter(p);
   return p;
@@ -328,22 +364,31 @@ function solidStep(p,inp,dir,dt){
 // ---- liquid: particles that push apart when squeezed and pull together when stretched ----
 var NB=new Int32Array(NP),NQ=new Float64Array(NP),NR=new Float64Array(NP);
 function liquidStep(p,inp,dir,dt){
-  var X=p.px,Y=p.py,VX=p.pvx,VY=p.pvy,QX=p.qx,QY=p.qy,g=p.grid,i,j,k,dx,dy,d2,r,q;
+  var X=p.px,Y=p.py,VX=p.pvx,VY=p.pvy,QX=p.qx,QY=p.qy,PH=p.ph,g=p.grid,i,j,k,dx,dy,d2,r,q;
+  var nl=NP-p.gasN, warm=Math.max(0,Math.min(1,(p.temp-T_MELT)/(T_BOIL-T_MELT)));
+  var visc=0.975+0.012*warm, kick=0.7*warm;      // warmer liquid is runnier and its particles jiggle more
   if(p.jcd>0)p.jcd-=dt;
-  var jump=inp.u&&p.grounded>NP*.3&&p.jcd<=0;
+  var jump=inp.u&&p.grounded>nl*.3&&p.jcd<=0;
   if(jump){p.jcd=.45;p.events.push({t:'jump'});}
-  var pull=12*dt,steer=Math.min(1,6*dt);
+  var pull=12*dt,steer=Math.min(1,6*dt),mx=0,my=0;
+  for(i=0;i<NP;i++)if(!PH[i]){mx+=X[i]/nl;my+=Y[i]/nl;}
+  // while melting or freezing, the particles are still partly held in their cube pattern
+  var hold=p.melt<1?Math.min(1,(1-p.melt)*(1-p.melt)*20*dt):0, n8=Math.sqrt(NP), d8=BOX/n8;
   for(i=0;i<NP;i++){
+    if(PH[i])continue;
     VY[i]=Math.min(VY[i]+60*dt,40);
     if(dir)VX[i]+=(dir*SPEED[LIQUID]-VX[i])*steer;
     dx=p.cx-X[i]; if(dx>1.4)VX[i]+=pull; else if(dx<-1.4)VX[i]-=pull;
     if(jump)VY[i]=-JUMP[LIQUID];
+    if(kick){VX[i]+=(rnd()-.5)*kick;VY[i]+=(rnd()-.5)*kick;}
     QX[i]=X[i]; QY[i]=Y[i]; X[i]+=VX[i]*dt; Y[i]+=VY[i]*dt;
+    if(hold){X[i]+=(mx-BOX/2+d8*(i%n8+.5)-X[i])*hold;Y[i]+=(my-BOX/2+d8*(Math.floor(i/n8)+.5)-Y[i])*hold;}
   }
   for(i=0;i<NP;i++){
+    if(PH[i])continue;
     var rho=0,rhoN=0,cnt=0;
     for(j=0;j<NP;j++){
-      if(j===i)continue;
+      if(j===i||PH[j])continue;
       dx=X[j]-X[i]; dy=Y[j]-Y[i]; d2=dx*dx+dy*dy;
       if(d2<HR*HR){r=Math.sqrt(d2);q=1-r/HR;rho+=q*q;rhoN+=q*q*q;NB[cnt]=j;NQ[cnt]=q;NR[cnt]=r;cnt++;}
     }
@@ -358,6 +403,7 @@ function liquidStep(p,inp,dir,dt){
   }
   var grounded=0,mvx=0;
   for(i=0;i<NP;i++){
+    if(PH[i])continue;
     if(hit(g,X[i],QY[i],LIQUID)){
       if(!wallHit(g,X[i],QY[i],LIQUID))X[i]=QX[i];
       else if(X[i]>QX[i])X[i]=Math.floor(X[i]+PR)-PR-EPS; else X[i]=Math.floor(X[i]-PR)+1+PR+EPS;
@@ -368,20 +414,21 @@ function liquidStep(p,inp,dir,dt){
       else Y[i]=Math.floor(Y[i]-PR)+1+PR+EPS;
       if(hit(g,X[i],Y[i],LIQUID)){Y[i]=QY[i];if(hit(g,X[i],Y[i],LIQUID))X[i]=QX[i];}
     }
-    VX[i]=Math.max(-30,Math.min(30,(X[i]-QX[i])/dt))*VISC;
-    VY[i]=Math.max(-30,Math.min(40,(Y[i]-QY[i])/dt))*VISC;
-    mvx+=VX[i]/NP;
+    VX[i]=Math.max(-30,Math.min(30,(X[i]-QX[i])/dt))*visc;
+    VY[i]=Math.max(-30,Math.min(40,(Y[i]-QY[i])/dt))*visc;
+    mvx+=VX[i]/nl;
   }
   p.grounded=grounded; p.vx=mvx;
 }
 
 // ---- gas: particles that never stick, fly in straight lines and bounce off things ----
 function gasStep(p,inp,dir,dt){
-  var X=p.px,Y=p.py,VX=p.pvx,VY=p.pvy,g=p.grid,i;
+  var X=p.px,Y=p.py,VX=p.pvx,VY=p.pvy,g=p.grid,i,vt=vth(p);
   p.gvx+=(dir*SPEED[GAS]-p.gvx)*Math.min(1,6*dt);
   var settle=Math.min(1,4*dt);
   for(i=0;i<NP;i++){
-    var ux=VX[i],uy=VY[i],s=Math.sqrt(ux*ux+uy*uy)||1e-6,f=1+(VTH/s-1)*settle;
+    if(!p.ph[i])continue;
+    var ux=VX[i],uy=VY[i],s=Math.sqrt(ux*ux+uy*uy)||1e-6,f=1+(vt/s-1)*settle;
     ux*=f;uy*=f;
     var dx=X[i]-p.cx,dy=Y[i]-p.cy,d2=dx*dx+dy*dy;
     if(d2>RG*RG&&ux*dx+uy*dy>0){var d=Math.sqrt(d2),dot=(ux*dx+uy*dy)/d;ux-=2*dot*dx/d;uy-=2*dot*dy/d;}
@@ -391,7 +438,7 @@ function gasStep(p,inp,dir,dt){
     if(hit(g,X[i],ny,GAS))uy=-(uy-RISE)+RISE; else Y[i]=ny;
     VX[i]=ux;VY[i]=uy;
   }
-  p.vx=p.gvx;
+  if(p.gasN>NP/2)p.vx=p.gvx;
 }
 // bring back any particle that got cut off from the rest of the blob
 function regroup(p,dt){
@@ -401,7 +448,7 @@ function regroup(p,dt){
     if(dx*dx+dy*dy>25)p.far[i]+=dt; else p.far[i]=0;
     if(ok&&(p.far[i]>1.2||Y[i]>H+1)){
       X[i]=p.cx+Math.cos(i*2.4)*.1;Y[i]=p.cy+Math.sin(i*2.4)*.1;p.far[i]=0;
-      if(p.state===LIQUID){p.pvx[i]=0;p.pvy[i]=0;}
+      if(!p.ph[i]){p.pvx[i]=0;p.pvy[i]=0;}
     }
   }
 }
@@ -415,7 +462,8 @@ function step(p,inp,dt){
   p.wasBlocked=p.blocked; p.blocked=false;
   if(p.state===SOLID)solidStep(p,inp,dir,dt);
   else{
-    if(p.state===LIQUID)liquidStep(p,inp,dir,dt); else gasStep(p,inp,dir,dt);
+    if(p.gasN<NP)liquidStep(p,inp,dir,dt);
+    if(p.gasN>0)gasStep(p,inp,dir,dt);
     findCenter(p); regroup(p,dt);
   }
   findCenter(p);
@@ -600,34 +648,44 @@ function dots(X,Y,r){
   ctx.fill();
 }
 
+var LX=[],LY=[],GX=[],GY2=[];
 function drawBlob(p,t,ghost){
-  var c=PCOL[p.i%8],k,ex,ey,er;
+  var c=PCOL[p.i%8],k,ex,ey,er,temp=p.temp==null?-5:p.temp;
   RS=p.rs||1;
   ctx.save();
   if(ghost)ctx.globalAlpha=.45;
   ctx.lineJoin='round'; ctx.strokeStyle=INK;
   if(p.state===SOLID){
     var x=p.x,y=p.y,w=p.w,h=p.h;
+    // the particles of a solid vibrate on the spot: more the warmer it gets
+    var heat=Math.max(0,Math.min(1,(temp-T_MIN)/(T_MELT-T_MIN))), amp=.008+.04*heat, sp=18+34*heat;
     ctx.lineWidth=.13;
     ctx.fillStyle=c; ctx.fillRect(x,y,w,h);
     ctx.fillStyle='rgba(255,255,255,.38)'; ctx.beginPath(); ctx.moveTo(x,y); ctx.lineTo(x+w*.75,y); ctx.lineTo(x,y+h*.75); ctx.fill();
     ctx.strokeRect(x,y,w,h);
     ctx.fillStyle='rgba(255,255,255,.9)';
     for(k=0;k<16;k++){
-      ctx.beginPath(); ctx.arc(x+w*(.17+.22*(k%4))+Math.sin(t*38+k*2.3)*.022,y+h*(.2+.21*Math.floor(k/4))+Math.cos(t*41+k*1.7)*.022,.075,0,6.283); ctx.fill();
+      ctx.beginPath(); ctx.arc(x+w*(.17+.22*(k%4))+Math.sin(t*sp+k*2.3)*amp,y+h*(.2+.21*Math.floor(k/4))+Math.cos(t*sp*1.08+k*1.7)*amp,.075,0,6.283); ctx.fill();
     }
     ex=x+w/2+p.face*.1; ey=y+h*.42; er=.17;
-  }else if(p.state===LIQUID){
-    ctx.fillStyle=INK; dots(p.px,p.py,.3);
-    ctx.fillStyle=c; dots(p.px,p.py,.2);
-    ctx.fillStyle='rgba(255,255,255,.75)'; dots(p.px,p.py,.055);
-    ex=p.cx+p.face*.1; ey=p.cy-.05; er=.14;
   }else{
-    ctx.globalAlpha*=.16; ctx.fillStyle=PLIGHT[p.i%8]; dots(p.px,p.py,.75);
-    ctx.globalAlpha=ghost?.45:1;
-    ctx.fillStyle=INK; dots(p.px,p.py,.17);
-    ctx.fillStyle=c; dots(p.px,p.py,.11);
-    ex=p.cx+p.face*.1; ey=p.cy; er=.17;
+    LX.length=LY.length=GX.length=GY2.length=0;
+    for(k=0;k<p.px.length;k++){
+      if(p.ph?p.ph[k]:p.state===GAS){GX.push(p.px[k]);GY2.push(p.py[k]);}else{LX.push(p.px[k]);LY.push(p.py[k]);}
+    }
+    if(LX.length){
+      ctx.fillStyle=INK; dots(LX,LY,.3);
+      ctx.fillStyle=c; dots(LX,LY,.2);
+      ctx.fillStyle='rgba(255,255,255,.75)'; dots(LX,LY,.055);
+    }
+    if(GX.length){
+      var a0=ctx.globalAlpha;
+      ctx.globalAlpha=a0*.16; ctx.fillStyle=PLIGHT[p.i%8]; dots(GX,GY2,.75);
+      ctx.globalAlpha=a0;
+      ctx.fillStyle=INK; dots(GX,GY2,.17);
+      ctx.fillStyle=c; dots(GX,GY2,.11);
+    }
+    ex=p.cx+p.face*.1; ey=p.cy-(p.state===LIQUID?.05:0); er=p.state===LIQUID?.14:.17;
   }
   for(k=-1;k<=1;k+=2){
     ctx.fillStyle='#fff'; ctx.beginPath(); ctx.arc(ex+k*.3,ey,er,0,6.283); ctx.fill();
