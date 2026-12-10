@@ -183,10 +183,18 @@ function collide(p){
   return false;
 }
 // is a small particle at (x,y) inside something solid?
-function hit(g,x,y,st){
+function wallHit(g,x,y,st){
   var a=Math.floor(x-PR),b=Math.floor(x+PR),c=Math.floor(y-PR),d=Math.floor(y+PR);
   return solidAt(g,a,c,st)||solidAt(g,b,c,st)||solidAt(g,a,d,st)||solidAt(g,b,d,st);
 }
+// a grate is three upright bars per tile: particles only fit through the slots between them
+function barHit(g,x,y){
+  var tx=Math.floor(x),ty=Math.floor(y);
+  if(tx<0||tx>=W||ty<0||ty>=H||g[ty*W+tx]!==GRATE)return false;
+  var f=x-tx;
+  return (f>.06&&f<.28)||(f>.39&&f<.61)||(f>.72&&f<.94);
+}
+function hit(g,x,y,st){return wallHit(g,x,y,st)||barHit(g,x,y);}
 function smash(p){
   var x0=Math.floor(p.x+EPS),x1=Math.floor(p.x+p.w-EPS),y0=Math.floor(p.y+EPS),y1=Math.floor(p.y+p.h-EPS);
   var stack=[],bits=[];
@@ -323,7 +331,8 @@ function liquidStep(p,inp,dir,dt){
   var grounded=0,mvx=0;
   for(i=0;i<NP;i++){
     if(hit(g,X[i],QY[i],LIQUID)){
-      if(X[i]>QX[i])X[i]=Math.floor(X[i]+PR)-PR-EPS; else X[i]=Math.floor(X[i]-PR)+1+PR+EPS;
+      if(!wallHit(g,X[i],QY[i],LIQUID))X[i]=QX[i];
+      else if(X[i]>QX[i])X[i]=Math.floor(X[i]+PR)-PR-EPS; else X[i]=Math.floor(X[i]-PR)+1+PR+EPS;
       if(hit(g,X[i],QY[i],LIQUID))X[i]=QX[i];
     }
     if(hit(g,X[i],Y[i],LIQUID)){
@@ -604,9 +613,6 @@ function drawWorld(p,R,t){
       ctx.strokeStyle='#5a2a0c'; ctx.lineWidth=.08; ctx.beginPath();
       ctx.moveTo(tx+.15,ty+.1); ctx.lineTo(tx+.5,ty+.45); ctx.lineTo(tx+.3,ty+.7); ctx.lineTo(tx+.7,ty+.95);
       ctx.moveTo(tx+.5,ty+.45); ctx.lineTo(tx+.9,ty+.3); ctx.stroke();
-    }else if(v===GRATE){
-      ctx.fillStyle='#4b5874';
-      ctx.fillRect(tx,ty,1.03,.14); ctx.fillRect(tx+.1,ty,.14,1.03); ctx.fillRect(tx+.43,ty,.14,1.03); ctx.fillRect(tx+.76,ty,.14,1.03);
     }
   }
   for(k=1;k<CPS.length;k++){
@@ -623,6 +629,14 @@ function drawWorld(p,R,t){
   var all=everyone();
   for(k=0;k<all.length;k++)if(all[k]!==p)drawBlob(all[k],t,true);
   drawBlob(p,t,false);
+  // grate bars go on top, so the liquid is seen squeezing down between them
+  for(ty=y0;ty<=y1;ty++)for(tx=x0;tx<=x1;tx++){
+    if(p.grid[ty*W+tx]!==GRATE)continue;
+    ctx.fillStyle='#2f3a55';
+    ctx.fillRect(tx+.1,ty,.14,1.03); ctx.fillRect(tx+.43,ty,.14,1.03); ctx.fillRect(tx+.76,ty,.14,1.03);
+    ctx.fillStyle='#8a97b8';
+    ctx.fillRect(tx+.1,ty,.05,1.03); ctx.fillRect(tx+.43,ty,.05,1.03); ctx.fillRect(tx+.76,ty,.05,1.03);
+  }
   for(k=0;k<fx.length;k++){
     var f=fx[k]; ctx.globalAlpha=Math.max(0,f.life/f.max); ctx.fillStyle=f.c;
     if(f.sq)ctx.fillRect(f.x-f.r,f.y-f.r,f.r*2,f.r*2); else{ctx.beginPath();ctx.arc(f.x,f.y,f.r,0,6.283);ctx.fill();}
