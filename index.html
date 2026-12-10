@@ -74,7 +74,7 @@ button:focus-visible{outline:4px solid #18a8ff;outline-offset:3px}
 <div class="overlay" id="menu">
   <div class="card">
     <h1><span>Blob</span> <span>Shifter</span></h1>
-    <p class="lede">Race to the flag. Heat your blob up or cool it down whenever you like to switch between <b>solid</b>, <b>liquid</b> and <b>gas</b>.</p>
+    <p class="lede">Race to the flag. Hold heat or cool to change your blob's temperature. Like water, it is a <b>solid</b> below 0 °C, a <b>liquid</b> from 0 to 100 °C and a <b>gas</b> above 100 °C.</p>
     <p class="label" id="countLabel">How many players?</p>
     <div class="count" role="group" aria-labelledby="countLabel">
       <button type="button" id="n1" data-n="1">1</button>
@@ -89,8 +89,8 @@ button:focus-visible{outline:4px solid #18a8ff;outline-offset:3px}
       <li><b style="color:#c63df0">Player 4</b>F H move, T jump<br><span class="c">R cool</span> · <span class="h">Y heat</span></li>
     </ul>
     <ul class="how">
-      <li><b class="h">Heat</b> melts a solid into a liquid, then boils the liquid into a gas.</li>
-      <li><b class="c">Cool</b> condenses a gas into a liquid, then freezes the liquid into a solid.</li>
+      <li><b class="h">Hold heat</b> to warm up 5 °C every second. You melt at 0 °C and boil at 100 °C.</li>
+      <li><b class="c">Hold cool</b> to drop 5 °C every second. You condense at 100 °C and freeze at 0 °C.</li>
       <li><b>Solids</b> smash cracked walls. <b>Liquids</b> flow through gaps and drip through grates. <b>Gases</b> float up and over pits.</li>
     </ul>
     <button class="go" id="start" type="button">Start race</button>
@@ -147,6 +147,8 @@ var FINISH_X=395, FINISH_GY=18, EPS=1e-4;
 // fluid constants: the blob is made of NP particles
 var NP=64, HR=0.6, PR=0.13, RHO0=4, KP=0.04, KN=0.2, VISC=0.985;
 var VTH=7, RISE=6, RG=2.0;
+// temperature, based on water: solid below 0 C, liquid from 0 to 100 C, gas above 100 C
+var TEMP_RATE=5, T_MELT=0, T_BOIL=100, T_MIN=-20, T_MAX=120, T_START=-5;
 
 var BASE=(function(){
   var g=new Uint8Array(W*H);
@@ -269,24 +271,30 @@ function freeze(p){
   }
   return false;
 }
-function change(p,table){
-  var ch=table[p.state]; if(!ch)return;
-  var from=p.state,ok=true;
-  if(from===SOLID)melt(p); else if(ch.to===GAS)boil(p); else if(from===GAS)condense(p); else ok=freeze(p);
-  p.cd=.45;
-  if(ok)p.events.push({t:'change',kind:table===HEAT?'heat':'cold',name:ch.name,sub:ch.sub,from:from,to:ch.to});
-  else p.events.push({t:'noroom'});
-  findCenter(p);
+function updateTemp(p,inp,dt){
+  var d=(inp.h?1:0)-(inp.c?1:0); if(!d)return;
+  var t=Math.max(T_MIN,Math.min(T_MAX,p.temp+d*TEMP_RATE*dt));
+  var want=t<T_MELT?SOLID:(t>T_BOIL?GAS:LIQUID);
+  if(want!==p.state){
+    var from=p.state,ok=true,ch;
+    if(want>from){ch=HEAT[from];if(from===SOLID)melt(p);else boil(p);}
+    else{ch=COOL[from];if(from===GAS)condense(p);else ok=freeze(p);}
+    if(ok)p.events.push({t:'change',kind:want>from?'heat':'cold',name:ch.name,sub:ch.sub,from:from,to:ch.to});
+    else{t=T_MELT;if(p.cd<=0){p.cd=1.5;p.events.push({t:'noroom'});}}
+    findCenter(p);
+  }
+  p.temp=t;
 }
 
 function respawn(p){
   p.state=SOLID; p.w=BOX; p.h=BOX;
-  p.x=CPS[p.cp].x-BOX/2; p.y=CPS[p.cp].gy-BOX; p.vx=0; p.vy=0; p.stuck=0; p.hold=0; p.cd=.3;
+  p.x=CPS[p.cp].x-BOX/2; p.y=CPS[p.cp].gy-BOX; p.vx=0; p.vy=0; p.stuck=0; p.hold=0; p.cd=0;
+  if(p.temp>=T_MELT){melt(p);if(p.temp>T_BOIL)boil(p);}   // you keep your temperature when you go back to a flag
   findCenter(p);
   p.events.push({t:'respawn'});
 }
 function makePlayer(i){
-  var p={i:i,state:SOLID,x:0,y:0,w:BOX,h:BOX,vx:0,vy:0,cx:0,cy:0,onGround:false,blocked:false,wasBlocked:false,cp:0,
+  var p={i:i,temp:T_START,state:SOLID,x:0,y:0,w:BOX,h:BOX,vx:0,vy:0,cx:0,cy:0,onGround:false,blocked:false,wasBlocked:false,cp:0,
     px:new Float64Array(NP),py:new Float64Array(NP),pvx:new Float64Array(NP),pvy:new Float64Array(NP),
     qx:new Float64Array(NP),qy:new Float64Array(NP),far:new Float64Array(NP),gvx:0,grounded:0,jcd:0,cd:0,
     pH:false,pC:false,grid:new Uint8Array(BASE),finished:false,time:0,rank:0,maxX:0,stuck:0,hold:0,face:1,events:[]};
@@ -403,9 +411,7 @@ function step(p,inp,dt){
   var dir=(inp.r?1:0)-(inp.l?1:0);
   if(dir)p.face=dir;
   if(p.cd>0)p.cd-=dt;
-  if(inp.h&&!p.pH&&p.cd<=0)change(p,HEAT);
-  else if(inp.c&&!p.pC&&p.cd<=0)change(p,COOL);
-  p.pH=!!inp.h; p.pC=!!inp.c;
+  updateTemp(p,inp,dt);
   p.wasBlocked=p.blocked; p.blocked=false;
   if(p.state===SOLID)solidStep(p,inp,dir,dt);
   else{
@@ -436,7 +442,7 @@ function botInput(p,route){
   else if(x<333)want=L;
   else want=Gs;
   var edge=p.state===S&&p.onGround&&!solidAt(p.grid,Math.floor(p.x+p.w+.3),Math.floor(p.y+p.h+.5),S);
-  return {r:true,u:p.state===S&&(p.wasBlocked||edge),h:want>p.state&&p.cd<=0,c:want<p.state&&p.cd<=0};
+  return {r:p.state===want,u:p.state===S&&want===S&&(p.wasBlocked||edge),h:want>p.state,c:want<p.state};
 }
 </script>
 
@@ -728,11 +734,12 @@ function drawHud(p,R){
   ctx.textAlign='left';
   fitFont(FACT[p.state],u*.82,bw-u*1.2,500); ctx.fillText(FACT[p.state],bx+u*.6,by+u*2.75);
   fitFont('Power: '+POWER[p.state],u*.82,bw-u*1.2,500); ctx.fillText('Power: '+POWER[p.state],bx+u*.6,by+u*3.7);
-  var canCool=p.state!==SOLID, canHeat=p.state!==GAS;
+  var canCool=p.temp>T_MIN, canHeat=p.temp<T_MAX;
   font(u*.9);
-  ctx.globalAlpha=canCool?1:.3; ctx.fillStyle='#0b7fd1'; ctx.fillText(kn.c+' = cool down',bx+u*.6,by+u*4.75);
-  ctx.globalAlpha=canHeat?1:.3; ctx.fillStyle='#e0440a'; ctx.textAlign='right'; ctx.fillText(kn.h+' = heat up',bx+bw-u*.6,by+u*4.75);
+  ctx.globalAlpha=canCool?1:.3; ctx.fillStyle='#0b7fd1'; ctx.fillText('Hold '+kn.c+' to cool',bx+u*.6,by+u*4.75);
+  ctx.globalAlpha=canHeat?1:.3; ctx.fillStyle='#e0440a'; ctx.textAlign='right'; ctx.fillText('Hold '+kn.h+' to heat',bx+bw-u*.6,by+u*4.75);
   ctx.globalAlpha=1;
+  drawThermo(p,R,u);
   var sy=R.y+R.h-pad-u*.4, sx=R.x+pad*2, sw=R.w-pad*4;
   ctx.fillStyle='rgba(27,20,64,.35)'; rr(sx,sy-u*.2,sw,u*.4,u*.2); ctx.fill();
   var all=everyone();
@@ -767,6 +774,34 @@ function drawHud(p,R){
     font(cz); ctx.lineWidth=cz*.14; ctx.strokeStyle=INK; ctx.lineJoin='round';
     ctx.strokeText(str,R.x+R.w/2,R.y+R.h*.6); ctx.fillStyle='#ffd000'; ctx.fillText(str,R.x+R.w/2,R.y+R.h*.6);
   }
+}
+
+function drawThermo(p,R,u){
+  var h=Math.min(R.h*.46,u*15), cw=u*5.6, cx=R.x+R.w-u*.7-cw/2, top=R.y+(R.h-h)/2+u*.6, tw=u*.9, tx=cx+u*.9, k;
+  function ty(t){return top+h*(1-(t-T_MIN)/(T_MAX-T_MIN));}
+  ctx.fillStyle='rgba(255,255,255,.93)'; ctx.strokeStyle=INK; ctx.lineWidth=3; rr(cx-cw/2,top-u*2.6,cw,h+u*5.4,u*.7); ctx.fill(); ctx.stroke();
+  ctx.textAlign='center'; ctx.textBaseline='middle'; font(u*1.15); ctx.fillStyle=INK;
+  ctx.fillText(Math.round(p.temp)+'°C',cx,top-u*1.3);
+  // tube and bulb
+  var hue=Math.round(215-215*(p.temp-T_MIN)/(T_MAX-T_MIN)), col='hsl('+hue+',95%,52%)', by=top+h+u*1.1;
+  ctx.fillStyle='#e3e8f5'; rr(tx-tw/2,top-u*.3,tw,h+u*1.2,tw/2); ctx.fill(); ctx.stroke();
+  ctx.fillStyle=col; ctx.fillRect(tx-tw/2+2,ty(p.temp),tw-4,by-ty(p.temp));
+  ctx.beginPath(); ctx.arc(tx,by,u*1.05,0,6.283); ctx.fill(); ctx.stroke();
+  // melting and boiling points
+  var marks=[[T_BOIL,'100'],[T_MELT,'0']];
+  ctx.lineWidth=2; font(u*.8);
+  for(k=0;k<2;k++){
+    var my=ty(marks[k][0]);
+    ctx.beginPath(); ctx.moveTo(tx-tw/2-u*.5,my); ctx.lineTo(tx+tw/2,my); ctx.stroke();
+    ctx.textAlign='right'; ctx.fillStyle=INK; ctx.fillText(marks[k][1],tx-tw/2-u*.7,my);
+  }
+  // which state each part of the scale gives
+  var zones=[[(T_BOIL+T_MAX)/2,'gas',GAS],[(T_MELT+T_BOIL)/2,'liquid',LIQUID],[(T_MIN+T_MELT)/2,'solid',SOLID]];
+  for(k=0;k<3;k++){
+    font(u*.72,p.state===zones[k][2]?700:500); ctx.textAlign='right';
+    ctx.globalAlpha=p.state===zones[k][2]?1:.45; ctx.fillStyle=INK; ctx.fillText(zones[k][1],tx-tw/2-u*.7,ty(zones[k][0]));
+  }
+  ctx.globalAlpha=1; ctx.lineWidth=3;
 }
 
 function drawMapPanel(R){
