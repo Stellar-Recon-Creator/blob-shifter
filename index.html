@@ -137,15 +137,15 @@ button:focus-visible{outline:4px solid #18a8ff;outline-offset:3px}
 
 <script id="core">
 // ---------- Game rules and physics (no drawing in this block) ----------
-var W=196, H=28, GY=22;
+var W=410, H=28, GY=22;
 var EMPTY=0, WALL=1, CRACK=2, GRATE=3;
 var SOLID=0, LIQUID=1, GAS=2;
 var BOX=1.8;                       // the solid cube is BOX x BOX tiles
 var SPEED=[9,10,7], JUMP=[22,16,0];
-var FINISH_X=184, EPS=1e-4;
+var FINISH_X=395, FINISH_GY=18, EPS=1e-4;
 // fluid constants: the blob is made of NP particles
 var NP=64, HR=0.6, PR=0.13, RHO0=4, KP=0.04, KN=0.2, VISC=0.985;
-var VTH=7, RISE=4, RG=2.0;
+var VTH=7, RISE=6, RG=2.0;
 
 var BASE=(function(){
   var g=new Uint8Array(W*H);
@@ -161,11 +161,30 @@ var BASE=(function(){
   fill(133,22,6,2,GRATE); fill(133,24,6,2,EMPTY);     // grate floor: liquids drip through
   fill(139,25,4,1,EMPTY);                             // crawl space
   fill(143,24,8,2,EMPTY); fill(147,22,4,2,EMPTY);     // boiler room + chimney
-  fill(172,2,2,14,WALL); fill(172,16,2,6,CRACK);      // last cracked wall
+  fill(172,2,2,14,WALL); fill(172,16,2,6,CRACK);      // cracked wall
+  // --- three ways through the big block: liquid tunnel, solid corridor, gas over the top ---
+  fill(196,2,24,20,WALL);
+  fill(196,21,24,1,EMPTY);                            // low tunnel along the floor
+  fill(196,16,24,4,EMPTY); fill(196,16,2,4,CRACK);    // corridor behind a cracked door
+  fill(196,2,24,3,EMPTY);                             // gap under the ceiling
+  // --- the long pit: solids hop the pillars, gases float over ---
+  fill(236,GY,31,H-GY,EMPTY);
+  fill(239,GY,4,H-GY,WALL); fill(246,GY,4,H-GY,WALL); fill(253,GY,4,H-GY,WALL); fill(260,GY,4,H-GY,WALL);
+  // --- the sealed wall: liquids take the drain pipe, solids smash through, gases are stuck ---
+  fill(292,22,8,2,GRATE); fill(292,24,8,2,EMPTY);     // drain, right up to the wall
+  fill(300,25,30,1,EMPTY);                            // long pipe under the wall
+  fill(300,2,4,20,WALL); fill(300,16,4,6,CRACK);
+  fill(312,19,6,3,WALL);                              // step for solids
+  fill(304,2,104,10,WALL);                            // lower ceiling from here to the end
+  // --- lower ground, a second pit, then a cliff up to the finish ---
+  fill(330,22,42,4,EMPTY);
+  fill(342,26,17,2,EMPTY); fill(345,26,4,2,WALL); fill(352,26,4,2,WALL);
+  fill(363,23,3,3,WALL); fill(366,20,3,6,WALL); fill(369,18,3,8,WALL);   // stairs
+  fill(372,18,36,10,WALL);                            // finish plateau
   return g;
 })();
 
-var CPS=[5,52,77,124,160];
+var CPS=[{x:5,gy:22},{x:52,gy:22},{x:77,gy:22},{x:124,gy:22},{x:160,gy:22},{x:182,gy:22},{x:226,gy:22},{x:272,gy:22},{x:306,gy:22},{x:334,gy:26},{x:361,gy:26}];
 var HEAT=[{to:LIQUID,name:'Melting',sub:'solid → liquid'},{to:GAS,name:'Boiling',sub:'liquid → gas'},null];
 var COOL=[null,{to:SOLID,name:'Freezing',sub:'liquid → solid'},{to:LIQUID,name:'Condensing',sub:'gas → liquid'}];
 
@@ -261,7 +280,7 @@ function change(p,table){
 
 function respawn(p){
   p.state=SOLID; p.w=BOX; p.h=BOX;
-  p.x=CPS[p.cp]-BOX/2; p.y=GY-BOX; p.vx=0; p.vy=0; p.stuck=0; p.hold=0; p.cd=.3;
+  p.x=CPS[p.cp].x-BOX/2; p.y=CPS[p.cp].gy-BOX; p.vx=0; p.vy=0; p.stuck=0; p.hold=0; p.cd=.3;
   findCenter(p);
   p.events.push({t:'respawn'});
 }
@@ -393,7 +412,7 @@ function step(p,inp,dt){
     findCenter(p); regroup(p,dt);
   }
   findCenter(p);
-  while(p.cp+1<CPS.length&&p.cx>CPS[p.cp+1]&&p.cy<GY){p.cp++;p.events.push({t:'checkpoint'});}
+  for(var k=CPS.length-1;k>p.cp;k--)if(p.cx>CPS[k].x&&p.cy<CPS[k].gy){p.cp=k;p.events.push({t:'checkpoint'});break;}
   if(p.cy>H+1)respawn(p);
   if(!p.finished){
     if(p.cx>=FINISH_X){p.finished=true;p.events.push({t:'finish'});}
@@ -403,12 +422,20 @@ function step(p,inp,dt){
 }
 
 // a simple robot player, used for the menu demo and for testing that the course can be finished
-function botInput(p){
-  var x=p.cx,want;
-  if(x<21)want=SOLID; else if(x<44.5)want=LIQUID; else if(x<79)want=SOLID; else if(x<117)want=GAS;
-  else if(p.cy>23.6)want=x<145?LIQUID:GAS;
-  else if(x<139)want=LIQUID; else if(x<153.5)want=GAS; else if(x<158)want=LIQUID; else want=SOLID;
-  return {r:true,u:p.state===SOLID&&p.wasBlocked,h:want>p.state&&p.cd<=0,c:want<p.state&&p.cd<=0};
+function botInput(p,route){
+  var x=p.cx,want,r=route||'solid',S=SOLID,L=LIQUID,Gs=GAS;
+  if(x<21)want=S; else if(x<44.5)want=L; else if(x<79)want=S; else if(x<117)want=Gs;
+  else if(x<160){
+    if(p.cy>23.6)want=x<145?L:Gs;
+    else if(x<139)want=L; else if(x<153.5)want=Gs; else if(x<158)want=L; else want=S;
+  }
+  else if(x<180||r==='solid')want=S;
+  else if(x<224)want=r==='liquid'?L:Gs;
+  else if(x<284)want=Gs;
+  else if(x<333)want=L;
+  else want=Gs;
+  var edge=p.state===S&&p.onGround&&!solidAt(p.grid,Math.floor(p.x+p.w+.3),Math.floor(p.y+p.h+.5),S);
+  return {r:true,u:p.state===S&&(p.wasBlocked||edge),h:want>p.state&&p.cd<=0,c:want<p.state&&p.cd<=0};
 }
 </script>
 
@@ -434,7 +461,10 @@ var KEYS=[
 var KEY_NAME=[{c:'Q',h:'E',d:'S'},{c:',',h:'.',d:'↓'},{c:'U',h:'O',d:'K'},{c:'R',h:'Y',d:'G'}];
 var SIGNS=[
   {x:38,y:17.5,s:'LIQUIDS ONLY'},{x:59,y:13.5,s:'SOLIDS SMASH'},{x:104,y:15,s:'GASES FLOAT ACROSS'},
-  {x:136,y:19,s:'LIQUIDS DRIP DOWN'},{x:149,y:20.5,s:'GASES RISE'},{x:173,y:13.5,s:'SOLIDS SMASH'}
+  {x:136,y:19,s:'LIQUIDS DRIP DOWN'},{x:149,y:20.5,s:'GASES RISE'},{x:173,y:13.5,s:'SOLIDS SMASH'},
+  {x:186,y:12,s:'PICK YOUR WAY!'},{x:208,y:6.6,s:'GAS: OVER THE TOP'},{x:208,y:14.2,s:'SOLID: SMASH IN'},{x:208,y:23.3,s:'LIQUID: UNDER'},
+  {x:252,y:15,s:'HOP THE PILLARS OR FLOAT OVER'},{x:295,y:19.3,s:'LIQUID: DOWN THE DRAIN'},{x:302,y:13.5,s:'SOLID: SMASH'},{x:302,y:6,s:'NO WAY FOR GAS'},
+  {x:349,y:20.5,s:'HOP AND CLIMB, OR FLOAT UP'}
 ];
 var FONT='"Fredoka","Trebuchet MS",system-ui,sans-serif';
 
@@ -467,6 +497,7 @@ function newRace(n,mode,online){
   for(var i=0;i<n;i++){
     var p=makePlayer(i);
     p.cam={x:p.cx,y:GY-T_VIEW/2+3}; p.banner=null; p.lastCount=4;
+    p.route=['solid','liquid','gas'][Math.floor(Math.random()*3)];
     G.players.push(p);
   }
 }
@@ -529,7 +560,7 @@ function tick(dt){
     p=G.players[i];
     var inp={};
     if(G.mode==='race'){inp=inputFor(i);if(!p.finished)p.time+=dt;}
-    else if(G.mode==='menu')inp=botInput(p);
+    else if(G.mode==='menu')inp=botInput(p,p.route);
     step(p,inp,dt);
     handleEvents(p);
     if(p.banner){p.banner.t-=dt;if(p.banner.t<=0)p.banner=null;}
@@ -616,15 +647,15 @@ function drawWorld(p,R,t){
     }
   }
   for(k=1;k<CPS.length;k++){
-    var cx=CPS[k]; if(cx<x0-1||cx>x1+1)continue;
-    ctx.fillStyle=INK; ctx.fillRect(cx-.06,GY-3,.12,3);
+    var cx=CPS[k].x, gy=CPS[k].gy; if(cx<x0-1||cx>x1+1)continue;
+    ctx.fillStyle=INK; ctx.fillRect(cx-.06,gy-3,.12,3);
     ctx.fillStyle=p.cp>=k?'#20d67b':'#ffffff'; ctx.strokeStyle=INK; ctx.lineWidth=.08;
-    ctx.beginPath(); ctx.moveTo(cx,GY-3); ctx.lineTo(cx+1.1,GY-2.55); ctx.lineTo(cx,GY-2.1); ctx.closePath(); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(cx,gy-3); ctx.lineTo(cx+1.1,gy-2.55); ctx.lineTo(cx,gy-2.1); ctx.closePath(); ctx.fill(); ctx.stroke();
   }
   if(FINISH_X>=x0-3&&FINISH_X<=x1+1){
-    ctx.fillStyle=INK; ctx.fillRect(FINISH_X-.1,GY-7,.2,7);
-    for(k=0;k<12;k++){ctx.fillStyle=((k+Math.floor(k/4))&1)?'#fff':INK;ctx.fillRect(FINISH_X+.1+(k%4)*.6,GY-7+Math.floor(k/4)*.6,.6,.6);}
-    for(k=0;k<6;k++){ctx.fillStyle=(k&1)?'#fff':INK;ctx.fillRect(FINISH_X+k*.5,GY,.5,.24);}
+    ctx.fillStyle=INK; ctx.fillRect(FINISH_X-.1,FINISH_GY-5.5,.2,5.5);
+    for(k=0;k<12;k++){ctx.fillStyle=((k+Math.floor(k/4))&1)?'#fff':INK;ctx.fillRect(FINISH_X+.1+(k%4)*.6,FINISH_GY-5.5+Math.floor(k/4)*.6,.6,.6);}
+    for(k=0;k<6;k++){ctx.fillStyle=(k&1)?'#fff':INK;ctx.fillRect(FINISH_X+k*.5,FINISH_GY,.5,.24);}
   }
   var all=everyone();
   for(k=0;k<all.length;k++)if(all[k]!==p)drawBlob(all[k],t,true);
